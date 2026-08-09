@@ -1,0 +1,46 @@
+[exchange]
+# Hostname of the Exchange server
+server = "exchange.example.com"
+
+# Primary SMTP address of the mailbox to read
+account = "mailbox@example.com"
+
+# Credentials for access
+username = "mailbox@example.com"
+password = "123456789"
+
+# IANA timezone of the mailbox
+# Required as the host timezone is never inherited
+timezone = "Europe/Berlin"
+
+[caldav]
+# Select your CalDAV backend ("nextcloud", "sogo" or "mailcow")
+type = "nextcloud"
+
+# CalDAV root URL
+# Nextcloud: https://cloud.example.com/remote.php/dav
+# SOGo: https://sogo.example.com/SOGo/dav
+# Mailcow: https://mail.example.com/SOGo/dav
+url = "https://nextcloud.example.com/remote.php/dav"
+
+# Credentials for access
+# For Mailcow this must be the complete mailbox email address
+username = "username"
+password = "00000-00000-00000"
+
+# Display name of the target calendar
+calendar = "MyCalendar"
+
+[misc]
+# Absolute path to the SQLite state database
+# Must be a local location (No network mounts)
+database = "/home/username/exdav/state.db"
+
+# Amount of seconds ExDAV is allowed to run for each sync pass
+timeout = 180
+
+# Loglevel (DEBUG, INFO, WARNING, ERROR or CRITICAL)
+loglevel = "INFO"
+
+# Days of log rows to retain (0 retains indefinitely)
+logretention = 90
