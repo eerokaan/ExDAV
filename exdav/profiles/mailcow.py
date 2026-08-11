@@ -9,16 +9,11 @@ identifier is always the complete mailbox email address.
 
 from __future__ import annotations
 
-from .base import ServerProfile
+from dataclasses import replace
 
-PROFILE = ServerProfile(
+from .sogo import PROFILE as SOGO_PROFILE
+
+PROFILE = replace(
+    SOGO_PROFILE,
     name="mailcow",
-    # python-caldav ships no mailcow hint set; the server is SOGo.
-    caldav_features="sogo",
-    put_headers={},
-    delete_headers={},
-    honours_if_none_match=False,
-    honours_conditional_delete=False,
-    emit_sogo_notification_marker=True,
-    expected_url_hint="/SOGo/dav",
 )

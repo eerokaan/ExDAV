@@ -9,9 +9,9 @@ from "this data will never converge without intervention".
 from __future__ import annotations
 
 import argparse
+import enum
 import sys
 from collections.abc import Callable
-from pathlib import Path
 
 from . import __version__
 from .config import Config
@@ -31,7 +31,6 @@ from .errors import (
 )
 from .lock import ProcessLock
 from .logging import (
-    Redactor,
     apply_retention,
     attach_database_logging,
     bootstrap_stderr_logging,
@@ -40,12 +39,23 @@ from .logging import (
     set_stderr_level,
 )
 from .models import RunMode, RunStatus
-from .sync import Runner
 from .state import StateStore, from_iso_datetime
+from .sync import Runner
 
 log = get_logger("cli")
 
 _ARGV_CONTROL_PLACEHOLDER = "[invalid-control-argument]"
+
+
+class _FailureKind(enum.Enum):
+    LOCKED = "locked"
+    LOCK = "lock"
+    CONFIG = "config"
+    STATE = "state"
+    BLOCKED = "blocked"
+    INCOMPLETE = "incomplete"
+    PERMANENT = "permanent"
+    INTERNAL = "internal"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -84,15 +94,14 @@ def main(
 ) -> int:
     parser = build_parser()
     raw_argv = sys.argv[1:] if argv is None else argv
-    # argparse writes invalid arguments directly to stderr. Scrub them before
+    # argparse writes invalid arguments directly to stderr. Check them before
     # parsing so an attacker-controlled control sequence is never echoed. A
     # control-bearing argument is replaced wholesale rather than normalized
     # into a potentially valid command.
-    argument_redactor = Redactor()
     safe_argv = [
         _ARGV_CONTROL_PLACEHOLDER
         if _contains_terminal_control(argument)
-        else argument_redactor.scrub(argument)
+        else argument
         for argument in raw_argv
     ]
     try:
@@ -104,68 +113,32 @@ def main(
             return int(ExitCode.SUCCESS)
         return int(ExitCode.BROKEN)
 
-    logger, redactor = bootstrap_stderr_logging()
-    redactor.add_secret(str(Path.cwd().resolve()))
+    logger = bootstrap_stderr_logging()
 
     try:
         config = load_config()
     except ConfigError as exc:
-        # Nothing is initialized yet, so stderr is the only channel available.
-        print(
-            f"exdav: configuration error: {_one_line(redactor.scrub(exc))}",
-            file=sys.stderr,
-        )
-        return int(ExitCode.CONFIG)
-
-    redactor.add_secret(str(config.exchange.password))
-    redactor.add_secret(str(config.caldav.password))
-    redactor.add_secret(str(config.misc.database))
-    redactor.add_identity(config.exchange.account)
-    redactor.add_identity(config.exchange.username)
-    redactor.add_identity(config.caldav.username)
+        return _report_top_level_failure(exc)
 
     for warning in config.warnings:
-        detail = _one_line(redactor.scrub(warning))
+        detail = _one_line(warning)
         print(f"exdav: WARNING: {detail[:1].upper() + detail[1:]}", file=sys.stderr)
 
     set_stderr_level(logger, config.misc.loglevel)
 
     try:
-        return _dispatch(args, config, logger, redactor, runner_factory)
-    except LockContentionError as exc:
-        _print_diagnostic("lock contention", exc, redactor)
-        return int(ExitCode.LOCKED)
-    except LockError as exc:
-        _print_diagnostic("unsafe or unusable lock", exc, redactor)
-        return int(ExitCode.CONFIG)
-    except (BindingError, ConfigError) as exc:
-        _print_diagnostic("configuration error", exc, redactor)
-        return int(ExitCode.CONFIG)
-    except StateError as exc:
-        _print_diagnostic("state error", exc, redactor)
-        return int(ExitCode.CONFIG)
-    except BlockedError as exc:
-        _print_diagnostic("blocked", exc, redactor)
-        return int(ExitCode.BLOCKED)
-    except (TransientError, PreconditionFailedError) as exc:
-        _print_diagnostic("command incomplete", exc, redactor)
-        return int(ExitCode.INCOMPLETE)
-    except (CalDAVError, ExchangeError) as exc:
-        _print_diagnostic("configuration or permanent server error", exc, redactor)
-        return int(ExitCode.CONFIG)
+        return _dispatch(args, config, logger, runner_factory)
     except KeyboardInterrupt:
         print("exdav: interrupted", file=sys.stderr)
         return int(ExitCode.INCOMPLETE)
-    except Exception as exc: # noqa: BLE001 - the CLI must never emit a raw traceback
-        _print_diagnostic("internal error", exc, redactor, include_type=True)
-        return int(ExitCode.INTERNAL)
+    except Exception as exc:  # noqa: BLE001 - the CLI must never emit a raw traceback
+        return _report_top_level_failure(exc)
 
 
 def _dispatch(
     args,
     config: Config,
     logger,
-    redactor,
     runner_factory: Callable[..., Runner],
 ) -> int:
     lock = ProcessLock(config.lock_path)
@@ -180,7 +153,7 @@ def _dispatch(
         # take effect immediately.
         apply_retention(store, config.misc.logretention)
 
-        handler = attach_database_logging(logger, store, redactor, level=config.misc.loglevel)
+        handler = attach_database_logging(logger, store, level=config.misc.loglevel)
         for warning in config.warnings:
             handler.persist_warning(warning)
 
@@ -192,39 +165,17 @@ def _dispatch(
                     config,
                     store,
                     handler,
-                    redactor,
                     dry_run=args.dry_run,
                     runner_factory=runner_factory,
                 )
             if args.command == "status":
-                return _cmd_status(config, store, redactor, runner_factory)
+                return _cmd_status(config, store, runner_factory)
             if args.command == "log":
-                return _cmd_log(store, redactor)
+                return _cmd_log(store)
             print(f"exdav: unknown command {args.command!r}", file=sys.stderr)
             return int(ExitCode.CONFIG)
-        except BlockedError as exc:
-            log.error(f"{args.command} command blocked", exc_info=exc)
-            _print_if_error_filtered(config, f"{args.command} blocked", exc, redactor)
-            return int(ExitCode.BLOCKED)
-        except (BindingError, ConfigError, StateError) as exc:
-            log.error(f"{args.command} command failed", exc_info=exc)
-            _print_if_error_filtered(config, f"{args.command} failed", exc, redactor)
-            return int(ExitCode.CONFIG)
-        except (TransientError, PreconditionFailedError) as exc:
-            log.error(f"{args.command} command did not complete", exc_info=exc)
-            _print_if_error_filtered(config, f"{args.command} did not complete", exc, redactor)
-            return int(ExitCode.INCOMPLETE)
-        except (CalDAVError, ExchangeError) as exc:
-            log.error(f"{args.command} command failed permanently", exc_info=exc)
-            _print_if_error_filtered(
-                config, f"{args.command} configuration or server failure", exc, redactor
-            )
-            return int(ExitCode.CONFIG)
-        except Exception as exc:
-            # Internal defects are CRITICAL so a concise diagnostic and the
-            # sanitized database row survive even with loglevel = CRITICAL.
-            log.critical(f"internal error during {args.command}", exc_info=exc)
-            return int(ExitCode.INTERNAL)
+        except Exception as exc:  # noqa: BLE001 - command failures become process outcomes
+            return _report_command_failure(config, args.command, exc)
     finally:
         try:
             if handler is not None:
@@ -243,7 +194,6 @@ def _cmd_sync(
     config: Config,
     store: StateStore,
     handler,
-    redactor: Redactor,
     *,
     dry_run: bool,
     runner_factory: Callable[..., Runner],
@@ -277,28 +227,11 @@ def _cmd_sync(
     except (BindingError, ConfigError):
         _try_finalize_failed_run(store, run_id, runner, RunStatus.FAILED)
         raise
-    except BlockedError as exc:
-        log.error("synchronization is blocked", exc_info=exc)
-        _print_if_error_filtered(config, "synchronization blocked", exc, redactor)
-        _try_finalize_failed_run(store, run_id, runner, RunStatus.BLOCKED)
-        return int(ExitCode.BLOCKED)
-    except (TransientError, PreconditionFailedError) as exc:
-        log.error("synchronization did not complete", exc_info=exc)
-        _print_if_error_filtered(config, "synchronization did not complete", exc, redactor)
-        _try_finalize_failed_run(store, run_id, runner, RunStatus.FAILED)
-        return int(ExitCode.INCOMPLETE)
-    except (CalDAVError, ExchangeError) as exc:
-        log.error("synchronization failed permanently", exc_info=exc)
-        _print_if_error_filtered(
-            config, "synchronization configuration or server failure", exc, redactor
-        )
-        _try_finalize_failed_run(store, run_id, runner, RunStatus.FAILED)
-        return int(ExitCode.CONFIG)
-    except Exception as exc:
-        # Anything reaching here is a defect rather than a retryable failure.
-        log.critical("internal error during synchronization", exc_info=exc)
-        _try_finalize_failed_run(store, run_id, runner, RunStatus.FAILED)
-        return int(ExitCode.INTERNAL)
+    except Exception as exc:  # noqa: BLE001 - sync failures become durable run outcomes
+        kind = _failure_kind(exc)
+        status = RunStatus.BLOCKED if kind is _FailureKind.BLOCKED else RunStatus.FAILED
+        _try_finalize_failed_run(store, run_id, runner, status)
+        return _report_sync_failure(config, exc, kind)
 
     with store.transaction():
         store.finalize_run(
@@ -306,7 +239,6 @@ def _cmd_sync(
             status=outcome.status,
             counters=outcome.counters,
         )
-        store.prune_runs()
 
     _print_summary(outcome, dry_run=dry_run)
     if outcome.notes:
@@ -330,7 +262,7 @@ def _cmd_init(
     """Read-only endpoint discovery followed by deliberate local binding."""
     runner = runner_factory(config, store)
     try:
-        binding, created = runner.initialize()
+        _, created = runner.initialize()
     finally:
         runner.close()
     action = "initialized" if created else "already initialized"
@@ -380,7 +312,6 @@ def _print_summary(outcome, *, dry_run: bool) -> None:
 def _cmd_status(
     config: Config,
     store: StateStore,
-    redactor: Redactor,
     runner_factory: Callable[..., Runner],
 ) -> int:
     problems = store.integrity_check()
@@ -389,8 +320,8 @@ def _cmd_status(
     last_run = store.last_run()
 
     print(f"ExDAV {__version__}")
-    config_location = _one_line(redactor.scrub(config.base_dir / "config.toml"))
-    database_location = _one_line(redactor.scrub(config.misc.database))
+    config_location = _one_line(str(config.base_dir / "config.toml"))
+    database_location = _one_line(str(config.misc.database))
     print(f"config:        {config_location}")
     print(f"database:      {database_location}")
     print(f"profile:       {config.caldav.type}")
@@ -400,7 +331,7 @@ def _cmd_status(
 
     print("database integrity: " + ("ok" if not problems else "PROBLEMS"))
     for problem in problems:
-        print(f"  - {_one_line(redactor.scrub(problem))}")
+        print(f"  - {_one_line(problem)}")
 
     if binding is None:
         print("*** WARNING: THIS DATABASE HAS NO PRODUCTION STATE BINDING ***")
@@ -411,8 +342,8 @@ def _cmd_status(
         )
     else:
         print("binding:       initialized")
-        safe_origin = _one_line(redactor.scrub(binding.caldav_origin))
-        print(f"  target origin: {safe_origin or '[hidden]'} (collection path hidden)")
+        print(f"  target origin: {_one_line(binding.caldav_origin)}")
+        print(f"  collection:    {_one_line(binding.caldav_href)}")
 
     last_success = store.get_last_success()
     print(f"last success:  {last_success.isoformat() if last_success else 'never'}")
@@ -426,10 +357,9 @@ def _cmd_status(
             f"last run:      {state} ({last_run['mode']}) "
             f"started {started.isoformat() if started else '?'}"
         )
-        print(_one_line(redactor.scrub(last_run_line)))
+        print(_one_line(last_run_line))
         if last_run["counters"]:
-            safe_counters = _one_line(redactor.scrub(last_run["counters"]))
-            print(f"  counters:    {safe_counters}")
+            print(f"  counters:    {_one_line(last_run['counters'])}")
 
     print()
     for key in sorted(counts):
@@ -440,9 +370,8 @@ def _cmd_status(
         print()
         print(f"blocked events ({len(blocked)}):")
         for event in blocked[:20]:
-            reason = redactor.scrub(event.render_error or "unknown reason")
-            safe_event_uuid = _one_line(redactor.scrub(event.event_uuid))
-            print(f"  {safe_event_uuid}  {reason}")
+            reason = _one_line(event.render_error or "unknown reason")
+            print(f"  {_one_line(event.event_uuid)}  {reason}")
         if len(blocked) > 20:
             print(f"  ... and {len(blocked) - 20} more")
 
@@ -466,12 +395,7 @@ def _cmd_status(
         "binding",
     ):
         if key in report:
-            safe_value = (
-                "discovered (collection path hidden)"
-                if key == "caldav_collection"
-                else _one_line(redactor.scrub(redactor.scrub_context(report[key])))
-            )
-            print(f"  {key + ':':<20}{safe_value}")
+            print(f"  {key + ':':<20}{_one_line(report[key])}")
 
     failed = any(
         str(value).startswith(("failed", "MISMATCH", "NOT", "unreadable"))
@@ -509,9 +433,9 @@ def _cmd_status(
     return int(ExitCode.SUCCESS)
 
 
-def _cmd_log(store: StateStore, redactor: Redactor) -> int:
+def _cmd_log(store: StateStore) -> int:
     for row in store.iter_logs():
-        print(format_log_row(row, redactor))
+        print(format_log_row(row))
     return int(ExitCode.SUCCESS)
 
 
@@ -533,21 +457,109 @@ def _contains_terminal_control(value: str) -> bool:
     return False
 
 
+def _failure_kind(exc: BaseException) -> _FailureKind:
+    if isinstance(exc, LockContentionError):
+        return _FailureKind.LOCKED
+    if isinstance(exc, LockError):
+        return _FailureKind.LOCK
+    if isinstance(exc, ConfigError):
+        return _FailureKind.CONFIG
+    if isinstance(exc, StateError):
+        return _FailureKind.STATE
+    if isinstance(exc, BlockedError):
+        return _FailureKind.BLOCKED
+    if isinstance(exc, (TransientError, PreconditionFailedError)):
+        return _FailureKind.INCOMPLETE
+    if isinstance(exc, (CalDAVError, ExchangeError)):
+        return _FailureKind.PERMANENT
+    return _FailureKind.INTERNAL
+
+
+def _report_top_level_failure(exc: BaseException) -> int:
+    kind = _failure_kind(exc)
+    reports = {
+        _FailureKind.LOCKED: ("lock contention", ExitCode.LOCKED),
+        _FailureKind.LOCK: ("unsafe or unusable lock", ExitCode.CONFIG),
+        _FailureKind.CONFIG: ("configuration error", ExitCode.CONFIG),
+        _FailureKind.STATE: ("state error", ExitCode.CONFIG),
+        _FailureKind.BLOCKED: ("blocked", ExitCode.BLOCKED),
+        _FailureKind.INCOMPLETE: ("command incomplete", ExitCode.INCOMPLETE),
+        _FailureKind.PERMANENT: (
+            "configuration or permanent server error",
+            ExitCode.CONFIG,
+        ),
+        _FailureKind.INTERNAL: ("internal error", ExitCode.INTERNAL),
+    }
+    label, code = reports[kind]
+    _print_diagnostic(label, exc, include_type=kind is _FailureKind.INTERNAL)
+    return int(code)
+
+
+def _report_command_failure(config: Config, command: str, exc: Exception) -> int:
+    kind = _failure_kind(exc)
+    if kind is _FailureKind.BLOCKED:
+        log.error(f"{command} command blocked", exc_info=exc)
+        _print_if_error_filtered(config, f"{command} blocked", exc)
+        return int(ExitCode.BLOCKED)
+    if kind in (_FailureKind.CONFIG, _FailureKind.STATE):
+        log.error(f"{command} command failed", exc_info=exc)
+        _print_if_error_filtered(config, f"{command} failed", exc)
+        return int(ExitCode.CONFIG)
+    if kind is _FailureKind.INCOMPLETE:
+        log.error(f"{command} command did not complete", exc_info=exc)
+        _print_if_error_filtered(config, f"{command} did not complete", exc)
+        return int(ExitCode.INCOMPLETE)
+    if kind is _FailureKind.PERMANENT:
+        log.error(f"{command} command failed permanently", exc_info=exc)
+        _print_if_error_filtered(config, f"{command} configuration or server failure", exc)
+        return int(ExitCode.CONFIG)
+
+    # Internal defects are CRITICAL so the database row survives even with
+    # loglevel = CRITICAL.
+    log.critical(f"internal error during {command}", exc_info=exc)
+    return int(ExitCode.INTERNAL)
+
+
+def _report_sync_failure(
+    config: Config,
+    exc: Exception,
+    kind: _FailureKind,
+) -> int:
+    if kind is _FailureKind.BLOCKED:
+        log.error("synchronization is blocked", exc_info=exc)
+        _print_if_error_filtered(config, "synchronization blocked", exc)
+        return int(ExitCode.BLOCKED)
+    if kind is _FailureKind.INCOMPLETE:
+        log.error("synchronization did not complete", exc_info=exc)
+        _print_if_error_filtered(config, "synchronization did not complete", exc)
+        return int(ExitCode.INCOMPLETE)
+    if kind is _FailureKind.PERMANENT:
+        log.error("synchronization failed permanently", exc_info=exc)
+        _print_if_error_filtered(
+            config,
+            "synchronization configuration or server failure",
+            exc,
+        )
+        return int(ExitCode.CONFIG)
+
+    log.critical("internal error during synchronization", exc_info=exc)
+    return int(ExitCode.INTERNAL)
+
+
 def _print_diagnostic(
     label: str,
     exc: BaseException,
-    redactor: Redactor,
     *,
     include_type: bool = False,
 ) -> None:
-    detail = _one_line(redactor.scrub(exc)).strip()
+    detail = _one_line(str(exc)).strip()
     type_prefix = f"{type(exc).__name__}: " if include_type else ""
     suffix = f": {type_prefix}{detail}" if detail else f": {type(exc).__name__}"
     print(f"exdav: {label}{suffix}", file=sys.stderr)
 
 
 def _print_if_error_filtered(
-    config: Config, label: str, exc: BaseException, redactor: Redactor
+    config: Config, label: str, exc: BaseException
 ) -> None:
     if config.misc.loglevel == "CRITICAL":
-        _print_diagnostic(label, exc, redactor)
+        _print_diagnostic(label, exc)

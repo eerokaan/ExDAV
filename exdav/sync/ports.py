@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from ..dav import InventoryResult, WriteResult
+from ..dav import InventoryResult
 from ..ews.common import DeltaResult, GenerationResult
 from ..models import RemoteResource, SourceDetail
 
@@ -61,7 +61,7 @@ class CalDAVDestination(Protocol):
         *,
         if_match: str | None = None,
         if_none_match: bool = False,
-    ) -> WriteResult: ...
+    ) -> str | None: ...
 
     def delete(self, href: str, *, if_match: str | None = None) -> int: ...
 

@@ -18,7 +18,7 @@ from ..models import (
     OperationAction,
     RemoteResource,
 )
-from .common import _MAX_CONFLICT_RETRIES, _ReplanRequiredError, RunnerContext
+from .common import _MAX_CONFLICT_RETRIES, RunnerContext, _ReplanRequiredError
 
 log = get_logger("runner")
 
@@ -134,7 +134,7 @@ class MutationMixin(RunnerContext):
                 )
 
         try:
-            result = self._adapter.put(
+            response_etag = self._adapter.put(
                 operation.href,
                 operation.payload,
                 if_match=operation.expected_etag,
@@ -153,7 +153,7 @@ class MutationMixin(RunnerContext):
                 return
             raise
 
-        self._acknowledge_write(operation, result.etag)
+        self._acknowledge_write(operation, response_etag)
 
     def _acknowledge_write(self, operation: Operation, etag: str | None) -> None:
         """Re-read and verify, because servers normalize what they store."""

@@ -13,7 +13,6 @@ from ..errors import (
 )
 from .common import (
     ICAL_CONTENT_TYPE,
-    WriteResult,
     _classify,
     _is_transient_http_status,
     _normalize_etag,
@@ -35,7 +34,7 @@ class MutationsMixin(InventoryMixin):
         *,
         if_match: str | None = None,
         if_none_match: bool = False,
-    ) -> WriteResult:
+    ) -> str | None:
         """Write a resource with explicit preconditions."""
         headers = {"Content-Type": ICAL_CONTENT_TYPE}
         headers.update(self._profile.put_headers)
@@ -97,11 +96,7 @@ class MutationsMixin(InventoryMixin):
         if status not in (200, 201, 204):
             raise CalDAVError(f"PUT returned HTTP {status}")
 
-        return WriteResult(
-            status=status,
-            etag=_normalize_etag(response.headers.get("ETag")),
-            href=canonical,
-        )
+        return _normalize_etag(response.headers.get("ETag"))
 
     def delete(self, href: str, *, if_match: str | None = None) -> int:
         """Delete a resource with a server-enforced ETag condition."""

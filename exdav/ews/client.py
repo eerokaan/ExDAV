@@ -274,7 +274,7 @@ class ConnectionMixin:
         tz = EWSTimeZone.from_timezone(ZoneInfo(self._config.timezone))
         credentials = _TimedCredentials(
             username=self._config.username,
-            password=str(self._config.password),
+            password=self._config.password,
             timeout_seconds=self._timeout_seconds,
         )
         # FaultTolerance rather than the default FailFast: a read-only sync

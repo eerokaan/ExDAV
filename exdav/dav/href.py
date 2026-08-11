@@ -178,12 +178,6 @@ def canonical_href(href: str, *, base: str | None = None) -> str:
             index += 1
 
         segment = "".join(normalized_segment)
-        if segment == ".":
-            continue
-        if segment == "..":
-            if len(parts) > 1 or (parts and parts[0] != ""):
-                parts.pop()
-            continue
         parts.append(segment)
     normalized = "/".join(parts)
     return normalized if normalized.startswith("/") else "/" + normalized

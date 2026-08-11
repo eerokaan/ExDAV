@@ -5,15 +5,15 @@ from __future__ import annotations
 import datetime as dt
 import random
 
-from ..dav import CalDAVAdapter
 from ..config import Config
+from ..dav import CalDAVAdapter
 from ..errors import BindingError, ConfigError
 from ..ews import ExchangeReader
+from ..ical import tzdata_version
 from ..logging import get_logger
 from ..models import JobBinding, OperationStatus, RenderStatus, RunCounters, RunStatus
 from ..profiles import get_profile
 from ..state import StateStore, utcnow
-from ..ical import tzdata_version
 from .common import RunOutcome, _DryRunComplete
 from .phases import PhaseMixin, _FinalRevisionRejected
 from .ports import CalDAVDestination, ExchangeSource
@@ -143,13 +143,7 @@ class Runner(PhaseMixin):
             log.info("initialized a new ExDAV job")
             return resolved, True
 
-        mismatches = existing.mismatches(resolved)
-        if mismatches:
-            raise BindingError(
-                "this database belongs to a different sync job (changed: "
-                + ", ".join(mismatches)
-                + "); restore the matching database or initialize a separate job"
-            )
+        self._require_matching_binding(existing, resolved)
         return existing, False
 
     def _connect_and_bind(self) -> JobBinding:
@@ -161,6 +155,13 @@ class Runner(PhaseMixin):
             )
         resolved = self._discover_binding()
 
+        self._require_matching_binding(existing, resolved)
+
+        self._refresh_tzdata()
+        return resolved
+
+    @staticmethod
+    def _require_matching_binding(existing: JobBinding, resolved: JobBinding) -> None:
         mismatches = existing.mismatches(resolved)
         if mismatches:
             raise BindingError(
@@ -168,9 +169,6 @@ class Runner(PhaseMixin):
                 + ", ".join(mismatches)
                 + "); restore the matching database or initialize a separate job"
             )
-
-        self._refresh_tzdata()
-        return resolved
 
     def _refresh_tzdata(self) -> None:
         """Re-render live events when authoritative timezone rules change."""

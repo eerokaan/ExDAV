@@ -50,16 +50,12 @@ class InventoryResult:
     """
 
     resources: list[RemoteResource]
-    complete: bool
     #: Hrefs that exist but whose body could not be read or parsed.
     unreadable: list[str]
 
-
-@dataclass(frozen=True, slots=True)
-class WriteResult:
-    status: int
-    etag: str | None
-    href: str
+    @property
+    def complete(self) -> bool:
+        return not self.unreadable
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +122,7 @@ class AdapterBase:
         self._client = DAVClient(
             url=self._config.url,
             username=self._config.username,
-            password=str(self._config.password),
+            password=self._config.password,
             # Build configured authentication before the first request so
             # Niquests cannot substitute credentials from .netrc. This leaves
             # its CA-bundle and proxy environment handling intact.

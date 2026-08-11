@@ -6,12 +6,13 @@ import ipaddress
 import os
 import re
 import stat
-import tomllib
 import zoneinfo
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import tomllib
 
 from .errors import ConfigError
 
@@ -43,27 +44,12 @@ _DEFAULTS: dict[str, Any] = {
 }
 
 
-class _Redacted(str):
-    """A string that refuses to reveal itself in a repr.
-
-    Passwords end up inside dataclass reprs, tracebacks and log context by
-    accident far too easily. Wrapping them means the accident is harmless: the
-    value is still usable as a ``str`` where a password is genuinely needed, but
-    printing it yields a placeholder.
-    """
-
-    __slots__ = ()
-
-    def __repr__(self) -> str:
-        return "'***'"
-
-
 @dataclass(frozen=True)
 class ExchangeConfig:
     server: str
     account: str
     username: str
-    password: _Redacted = field(repr=False)
+    password: str
     timezone: str
 
     @property
@@ -76,7 +62,7 @@ class CalDAVConfig:
     type: str
     url: str
     username: str
-    password: _Redacted = field(repr=False)
+    password: str
     calendar: str
 
 
@@ -252,7 +238,7 @@ def _require_str(section: str, data: dict[str, Any], key: str) -> str:
     return value
 
 
-def _require_secret(section: str, data: dict[str, Any], key: str) -> _Redacted:
+def _require_secret(section: str, data: dict[str, Any], key: str) -> str:
     """Read a nonempty secret without changing any of its characters."""
     try:
         value = data[key]
@@ -262,7 +248,7 @@ def _require_secret(section: str, data: dict[str, Any], key: str) -> _Redacted:
         raise ConfigError(f"{section}.{key} must be a string")
     if value == "":
         raise ConfigError(f"{section}.{key} must not be empty")
-    return _Redacted(value)
+    return value
 
 
 def _require_endpoint_str(section: str, data: dict[str, Any], key: str) -> str:

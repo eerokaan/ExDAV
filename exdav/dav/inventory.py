@@ -10,15 +10,15 @@ from icalendar import Calendar as ICalendar
 from lxml import etree
 
 from ..errors import CalDAVError, DiscoveryError, TransientError
+from ..ical import extract_management, semantic_digest
 from ..logging import get_logger
 from ..models import RemoteResource
-from ..ical import extract_management, semantic_digest
 from .common import (
     InventoryResult,
+    _classify,
     _EnumeratedHref,
     _EnumerationSnapshot,
     _InventoryBudget,
-    _classify,
     _is_transient_http_status,
     _normalize_etag,
     _occupancy_resource,
@@ -55,7 +55,6 @@ class InventoryMixin(DiscoveryMixin):
         if snapshot.exceeded:
             return InventoryResult(
                 resources=[_occupancy_resource(href) for href in sorted(enumerated)],
-                complete=False,
                 unreadable=["<diagnostic-resource-limit>"],
             )
 
@@ -99,13 +98,12 @@ class InventoryMixin(DiscoveryMixin):
         # Calendar parsing and the final cross-check can consume the last of the
         # shared budget without issuing another request.
         self._check_deadline()
-        complete = not unreadable
         if unreadable:
             log.error(
                 f"{len(unreadable)} destination resources could not be read; "
                 "sweep deletes suppressed"
             )
-        return InventoryResult(resources=resources, complete=complete, unreadable=unreadable)
+        return InventoryResult(resources=resources, unreadable=unreadable)
 
     def _crosscheck_hrefs(
         self,

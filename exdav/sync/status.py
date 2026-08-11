@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..errors import CalDAVError, ConfigError, ExchangeError, TransientError
 from ..models import JobBinding, RunStatus
-from .common import RunOutcome, RunnerContext
+from .common import RunnerContext, RunOutcome
 
 
 class StatusMixin(RunnerContext):
@@ -47,7 +47,6 @@ class StatusMixin(RunnerContext):
             report["exchange"] = f"temporarily unavailable: {exc}"
             exchange_temporarily_unavailable = True
         except (ConfigError, ExchangeError) as exc:
-            # The CLI redactor scrubs these operational messages before output.
             report["exchange"] = f"failed: {exc}"
 
         try:
