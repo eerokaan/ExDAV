@@ -74,6 +74,7 @@ class RenderingMixin(RunnerContext):
         selected: list[LocalEvent] = []
         budget_deferred = {event.event_uuid for event in candidates[len(admitted) :]}
         oversized: set[str] = set()
+        occurrence_ids_by_event: dict[str, tuple[str, ...]] = {}
         exception_details: dict[str, SourceDetail] = {}
         exception_errors: dict[str, Exception] = {}
         attempted_work = 0
@@ -104,6 +105,7 @@ class RenderingMixin(RunnerContext):
                 budget_deferred.add(event.event_uuid)
                 continue
             attempted_work += unit_cost
+            occurrence_ids_by_event[event.event_uuid] = occurrence_ids
 
             event_exception_details: dict[str, SourceDetail] = {}
             event_exception_errors: dict[str, Exception] = {}
@@ -180,13 +182,7 @@ class RenderingMixin(RunnerContext):
                     blocked += 1
                     continue
 
-                occurrence_ids = tuple(
-                    dict.fromkeys(
-                        occurrence_id
-                        for occurrence_id in detail.occurrence_ews_ids
-                        if occurrence_id
-                    )
-                )
+                occurrence_ids = occurrence_ids_by_event[event.event_uuid]
                 expected_changekeys: dict[str, str | None] = {}
                 ambiguous_revisions: set[str] = set()
                 for occurrence in detail.modified_occurrences:
