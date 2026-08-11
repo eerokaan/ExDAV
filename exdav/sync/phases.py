@@ -179,43 +179,8 @@ class PhaseMixin(RenderingMixin, ExecutorMixin, StatusMixin):
             outcome.status = RunStatus.INCOMPLETE
             return outcome
 
-        if self._dry_run:
-            # The outer dry-run transaction is rolled back. Apply the actual
-            # canonical/outbox coalescing rules inside it so counts describe the
-            # durable rows a real commit would produce, not arithmetic over two
-            # overlapping sets of operations.
-            with self._store.transaction():
-                generation = self._store.next_inventory_generation()
-                self._store.replace_remote_inventory(
-                    inventory.resources, generation, complete=inventory.complete
-                )
-                if inventory.complete:
-                    self._store.reconcile_publication()
-                for event_uuid, href in plan.canonical_hrefs.items():
-                    self._store.set_canonical_href(event_uuid, href)
-                self._store.reconcile_outbox_upserts_with_remote(generation)
-                if source_revision_stable:
-                    self._store.reconcile_outbox_with_local()
-                if inventory.complete:
-                    self._store.reconcile_outbox_deletes_with_remote()
-                if source_revision_stable:
-                    for event in events.values():
-                        if not event.tombstoned and event.event_uuid in stored_desired:
-                            self._store.cancel_pending_deletes(event.event_uuid)
-                for operation in plan.operations:
-                    self._store.enqueue(operation)
-                outcome.pending = self._store.count_operations(OperationStatus.PENDING)
-                outcome.blocked = blocked + self._store.count_operations(
-                    OperationStatus.BLOCKED
-                )
-            outcome.status = self._dry_run_status(outcome)
-            return outcome
-
-        self._phase(run_id, "commit")
-        deletes_allowed = (
-            source_read_complete and source_revision_stable and inventory.complete
-        )
-        token_commit_allowed = source_read_complete and source_revision_stable
+        if not self._dry_run:
+            self._phase(run_id, "commit")
         with self._store.transaction():
             generation = self._store.next_inventory_generation()
             self._store.replace_remote_inventory(
@@ -226,17 +191,13 @@ class PhaseMixin(RenderingMixin, ExecutorMixin, StatusMixin):
             for event_uuid, href in plan.canonical_hrefs.items():
                 self._store.set_canonical_href(event_uuid, href)
             self._store.reconcile_outbox_upserts_with_remote(generation)
-            if source_revision_stable:
-                self._store.reconcile_outbox_with_local()
+            self._store.reconcile_outbox_with_local()
             if inventory.complete:
                 self._store.reconcile_outbox_deletes_with_remote()
-            if source_revision_stable:
-                for event in events.values():
-                    if (
-                        not event.tombstoned and event.event_uuid in stored_desired
-                    ):
-                        self._store.cancel_pending_deletes(event.event_uuid)
-            if token_commit_allowed and generation_result.token:
+            for event in events.values():
+                if not event.tombstoned and event.event_uuid in stored_desired:
+                    self._store.cancel_pending_deletes(event.event_uuid)
+            if not self._dry_run and source_read_complete and generation_result.token:
                 # The token may only advance past changes the run has durably
                 # accounted for. Advancing it after a partial generation would
                 # let a create or delete fall between the token and the
@@ -244,7 +205,19 @@ class PhaseMixin(RenderingMixin, ExecutorMixin, StatusMixin):
                 self._store.set_delta_token(generation_result.token)
             for operation in plan.operations:
                 self._store.enqueue(operation)
+            if self._dry_run:
+                # The outer dry-run transaction is rolled back. Count the rows
+                # after applying the real coalescing rules inside it.
+                outcome.pending = self._store.count_operations(OperationStatus.PENDING)
+                outcome.blocked = blocked + self._store.count_operations(
+                    OperationStatus.BLOCKED
+                )
 
+        if self._dry_run:
+            outcome.status = self._dry_run_status(outcome)
+            return outcome
+
+        deletes_allowed = source_read_complete and inventory.complete
         self._phase(run_id, "execute")
         executed, failed = self._execute_due(
             deletes_allowed=deletes_allowed,
