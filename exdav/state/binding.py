@@ -107,6 +107,10 @@ class BindingMixin(StateCore):
         )
         return generation
 
+    def get_inventory_generation(self) -> int:
+        row = self._sync_row()
+        return 0 if row is None else int(row["inventory_generation"])
+
     def get_last_success(self) -> dt.datetime | None:
         row = self._sync_row()
         return None if row is None else from_iso_datetime(row["last_success_at"])

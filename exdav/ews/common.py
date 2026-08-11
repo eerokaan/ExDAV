@@ -22,9 +22,9 @@ from exchangelib.errors import (
 from ..errors import ExchangeError, TransientError
 from ..models import SourceItem, StagedChange
 
-# The runner applies the same numerical budget to master detail work. Applying
-# it again here bounds a recurrence-heavy exception fetch even when a caller
-# supplies duplicate or adversarial occurrence ID lists.
+# The runner applies the same numerical budget separately to master admission
+# and recurrence completion. Applying it again here also bounds each concrete
+# EWS detail request when a caller supplies duplicate or adversarial IDs.
 MAX_DETAIL_IDS = 2000
 
 # A tokenless generation of a large mailbox can legitimately take thousands of

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..errors import BlockedError, TransientError
+from ..ical import Renderer
 from ..identity import IdentityResolver
 from ..logging import get_logger
 from ..models import (
@@ -11,7 +12,6 @@ from ..models import (
     RenderStatus,
     SourceDetail,
 )
-from ..ical import Renderer
 from .common import _DETAIL_MASTER_BATCH, _MAX_DETAIL_FETCH, RunnerContext
 
 log = get_logger("runner")
@@ -49,32 +49,35 @@ class RenderingMixin(RunnerContext):
                 event.event_uuid,
             )
         )
+        if candidates:
+            generation = self._store.get_inventory_generation()
+            cursor = generation % len(candidates)
+            candidates = candidates[cursor:] + candidates[:cursor]
 
-        # Fetch all candidate masters in bounded requests. A transient failure
-        # in one batch remains local to those IDs and cannot prevent later
-        # batches from being considered.
+        # Bound both master admission and recurrence completion. Rotating the
+        # stable candidate order prevents a repeatedly transient prefix from
+        # starving the same later events on every pass.
+        admitted = candidates[:_MAX_DETAIL_FETCH]
         details: dict[str, SourceDetail] = {}
         errors: dict[str, Exception] = {}
         master_batch_size = max(1, min(_DETAIL_MASTER_BATCH, _MAX_DETAIL_FETCH))
-        for offset in range(0, len(candidates), master_batch_size):
-            batch = candidates[offset : offset + master_batch_size]
+        for offset in range(0, len(admitted), master_batch_size):
+            batch = admitted[offset : offset + master_batch_size]
             master_ids = list(dict.fromkeys(event.ews_id for event in batch if event.ews_id))
             batch_details, batch_errors = self._reader.fetch_details(master_ids)
             details.update(batch_details)
             errors.update(batch_errors)
 
-        # Admit complete recurrence units deterministically. Successful or
-        # permanently failed units consume the convergence quota; retryable
-        # failures do not, so a maximum-sized first series cannot repeatedly
-        # starve every later event. Each exception request is independently
-        # bounded and a series is rendered only when its entire set is present.
+        # Each attempted recurrence unit consumes the completion budget even
+        # when Exchange returns a retryable error. The next inventory generation
+        # rotates the candidate order, preserving cross-run fairness.
         selected: list[LocalEvent] = []
-        budget_deferred: set[str] = set()
+        budget_deferred = {event.event_uuid for event in candidates[len(admitted) :]}
         oversized: set[str] = set()
         exception_details: dict[str, SourceDetail] = {}
         exception_errors: dict[str, Exception] = {}
-        completed_work = 0
-        for event in candidates:
+        attempted_work = 0
+        for event in admitted:
             ews_id = event.ews_id
             probe_detail = details.get(ews_id) if ews_id else None
             if (
@@ -97,9 +100,10 @@ class RenderingMixin(RunnerContext):
                 oversized.add(event.event_uuid)
                 selected.append(event)
                 continue
-            if completed_work and completed_work + unit_cost > _MAX_DETAIL_FETCH:
+            if attempted_work + unit_cost > _MAX_DETAIL_FETCH:
                 budget_deferred.add(event.event_uuid)
                 continue
+            attempted_work += unit_cost
 
             event_exception_details: dict[str, SourceDetail] = {}
             event_exception_errors: dict[str, Exception] = {}
@@ -110,37 +114,6 @@ class RenderingMixin(RunnerContext):
                 exception_details.update(event_exception_details)
                 exception_errors.update(event_exception_errors)
             selected.append(event)
-
-            probe_changekeys: dict[str, str | None] = {}
-            probe_ambiguous: set[str] = set()
-            for occurrence in probe_detail.modified_occurrences:
-                occurrence_id = occurrence.ews_id
-                if not occurrence_id:
-                    continue
-                if (
-                    occurrence_id in probe_changekeys
-                    and probe_changekeys[occurrence_id] != occurrence.changekey
-                ):
-                    probe_ambiguous.add(occurrence_id)
-                probe_changekeys[occurrence_id] = occurrence.changekey
-
-            retryable = False
-            for occurrence_id in occurrence_ids:
-                exception = event_exception_details.get(occurrence_id)
-                if exception is None:
-                    reason = event_exception_errors.get(occurrence_id)
-                    if isinstance(reason, TransientError) or reason is None:
-                        retryable = True
-                    continue
-                if (
-                    occurrence_id in probe_ambiguous
-                    or occurrence_id not in probe_changekeys
-                    or exception.ews_id != occurrence_id
-                    or exception.changekey != probe_changekeys[occurrence_id]
-                ):
-                    retryable = True
-            if not retryable:
-                completed_work += unit_cost
 
         deferred = len(budget_deferred)
         if deferred:

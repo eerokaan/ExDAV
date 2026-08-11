@@ -259,3 +259,17 @@ class OutboxMixin(StateCore):
                     operation_uuid,
                 ),
             )
+
+    def reopen_retry_exhausted_operations(self) -> int:
+        """Grant explicitly retried operations one fresh bounded attempt cycle."""
+        cur = self.conn.execute(
+            "UPDATE outbox SET status = ?, attempts = 0, next_attempt = NULL, "
+            "last_error = NULL WHERE status = ? AND substr(last_error, 1, ?) = ?",
+            (
+                str(OperationStatus.PENDING),
+                str(OperationStatus.BLOCKED),
+                len(_RETRY_EXHAUSTED_PREFIX),
+                _RETRY_EXHAUSTED_PREFIX,
+            ),
+        )
+        return cur.rowcount or 0

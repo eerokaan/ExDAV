@@ -126,6 +126,7 @@ conda run --name exdav python -m exdav sync
 | `python -m exdav init` | Discover both calendars and initialize the synchronization state |
 | `python -m exdav sync` | Run one synchronization from Exchange to CalDAV |
 | `python -m exdav sync --dry-run` | Preview creates, updates and deletions without changing CalDAV |
+| `python -m exdav retry-exhausted` | Reopen operations blocked after exhausting their bounded retry cycle |
 | `python -m exdav status` | Show state, recent activity and connection health |
 | `python -m exdav log` | Show stored operational logs without contacting either server |
 

@@ -13,18 +13,18 @@ from ..logging import get_logger
 from ..models import LocalEvent, OccurrenceDetail, SourceDetail
 from ..profiles import ServerProfile
 from .common import (
-    MANAGED_PROPERTY,
-    PRODID,
-    SOGO_NOTIFICATION_PROPERTY,
-    SOURCE_UID_PROPERTY,
-    MasterZone,
-    RenderResult,
     _ALLOWED_PROPERTIES,
     _FORBIDDEN_PROPERTIES,
     _OBSERVANCE_PROPERTIES,
     _OWNERSHIP_PROPERTIES,
     _RECURRENCE_PROPERTY_PARAMS,
     _TIMEZONE_PROPERTIES,
+    MANAGED_PROPERTY,
+    PRODID,
+    SOGO_NOTIFICATION_PROPERTY,
+    SOURCE_UID_PROPERTY,
+    MasterZone,
+    RenderResult,
     _boundary_key,
     _collect_tzids,
     _detail_zone,
@@ -45,7 +45,7 @@ from .common import (
     _validate_serializable_folds,
     _whitelisted_parameters,
 )
-from .mime import _RelevantCalendarError, _extract_calendar_text, _parse_calendar_text
+from .mime import _extract_calendar_text, _parse_calendar_text, _RelevantCalendarError
 from .recurrence import (
     _validate_authoritative_rdates,
     _validate_authoritative_recurrence,
@@ -426,13 +426,34 @@ class Renderer:
         """Use the selected IANA recurrence zone instead of MIME TZID aliases."""
         for name in ("RDATE", "EXDATE"):
             values: list[dt.datetime | dt.date] = []
+            periods: list[tuple[dt.datetime, dt.datetime | dt.timedelta]] = []
             for entry in _property_entries(component.get(name)):
                 points = getattr(entry, "dts", None)
                 if not points:
                     continue
                 for point in points:
                     value = getattr(point, "dt", None)
-                    if isinstance(value, dt.datetime):
+                    if isinstance(value, tuple):
+                        if name != "RDATE" or zone.is_date or len(value) != 2:
+                            raise BlockedError(f"Exchange MIME {name} has an invalid period")
+                        start, end = value
+                        if not isinstance(start, dt.datetime) or start.tzinfo is None:
+                            raise BlockedError("Exchange MIME RDATE period is floating")
+                        localized_start = zone.localize(start)
+                        if not isinstance(localized_start, dt.datetime):
+                            raise BlockedError("Exchange MIME RDATE has an invalid period")
+                        if isinstance(end, dt.datetime):
+                            if end.tzinfo is None:
+                                raise BlockedError("Exchange MIME RDATE period is floating")
+                            localized_end = zone.localize(end)
+                            if not isinstance(localized_end, dt.datetime):
+                                raise BlockedError("Exchange MIME RDATE has an invalid period")
+                            periods.append((localized_start, localized_end))
+                        elif isinstance(end, dt.timedelta):
+                            periods.append((localized_start, end))
+                        else:
+                            raise BlockedError("Exchange MIME RDATE has an invalid period")
+                    elif isinstance(value, dt.datetime):
                         if value.tzinfo is None:
                             raise BlockedError(f"Exchange MIME {name} is floating")
                         values.append(zone.localize(value))
@@ -442,6 +463,11 @@ class Renderer:
             if values:
                 component.add(name, values)
                 zone.stamp(component, name)
+            if periods:
+                parameters = {"VALUE": "PERIOD"}
+                if zone.tzid:
+                    parameters["TZID"] = zone.tzid
+                component.add("RDATE", periods, parameters=parameters)
 
     def _apply_identity(
         self,

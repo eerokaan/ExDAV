@@ -84,6 +84,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers.add_parser("status", help="report configuration, state and live connectivity")
     subparsers.add_parser("log", help="print retained operational logs")
+    subparsers.add_parser(
+        "retry-exhausted",
+        help="reopen operations blocked after exhausting their retry limit",
+    )
     return parser
 
 
@@ -172,6 +176,8 @@ def _dispatch(
                 return _cmd_status(config, store, runner_factory)
             if args.command == "log":
                 return _cmd_log(store)
+            if args.command == "retry-exhausted":
+                return _cmd_retry_exhausted(store)
             print(f"exdav: unknown command {args.command!r}", file=sys.stderr)
             return int(ExitCode.CONFIG)
         except Exception as exc:  # noqa: BLE001 - command failures become process outcomes
@@ -436,6 +442,13 @@ def _cmd_status(
 def _cmd_log(store: StateStore) -> int:
     for row in store.iter_logs():
         print(format_log_row(row))
+    return int(ExitCode.SUCCESS)
+
+
+def _cmd_retry_exhausted(store: StateStore) -> int:
+    with store.transaction():
+        reopened = store.reopen_retry_exhausted_operations()
+    print(f"exdav: reopened {reopened} retry-exhausted operation(s)")
     return int(ExitCode.SUCCESS)
 
 
